@@ -49,19 +49,34 @@ func (b paneBox) textWidth() int {
 func (b paneBox) textHeight() int { return max(1, b.innerH) }
 
 type appLayout struct {
-	changes paneBox
-	preview paneBox
-	stacked bool
+	changes      paneBox
+	preview      paneBox
+	stacked      bool
+	commitFooter string
 }
 
 // layout is the single source of truth for where the panes land: View renders
 // from it and mouse hit-testing reads it, so the two cannot drift apart.
 func (m model) layout() appLayout {
-	bodyH := max(6, m.height-4)
+	// Use a stacked layout in narrower terminals to avoid right-edge clipping.
+	l := appLayout{stacked: m.width < 110}
 	frameW := paneStyle().GetHorizontalFrameSize()
 	frameH := paneStyle().GetVerticalFrameSize()
 	borderW := paneStyle().GetHorizontalBorderSize()
 	borderH := paneStyle().GetVerticalBorderSize()
+	const minPaneContentRows = 3
+	bodyH := m.height - 4
+	if m.mode == modeCommit {
+		minBodyRows := minPaneContentRows + frameH
+		if l.stacked {
+			minBodyRows *= 2
+		}
+		// Leave room for the header and panes, and cap the input at a third of the screen.
+		maxFooterRows := max(1, min(m.height/3, m.height-1-minBodyRows))
+		l.commitFooter = m.renderCommitFooter(max(2, m.width), maxFooterRows)
+		bodyH -= strings.Count(l.commitFooter, "\n")
+	}
+	bodyH = max(6, bodyH)
 	box := func(x, y, innerW, innerH int) paneBox {
 		return paneBox{
 			rect:   rect{x: x, y: y, w: innerW + borderW, h: innerH + borderH},
@@ -70,17 +85,16 @@ func (m model) layout() appLayout {
 		}
 	}
 
-	// Use a stacked layout in narrower terminals to avoid right-edge clipping.
-	if m.width < 110 {
+	if l.stacked {
 		contentW := max(8, m.width-frameW)
 		topOuterH := bodyH * 45 / 100
 		if topOuterH < 4 {
 			topOuterH = bodyH / 2
 		}
 		bottomOuterH := bodyH - topOuterH
-		top := box(0, 1, contentW, max(3, topOuterH-frameH))
-		bottom := box(0, 1+top.rect.h, contentW, max(3, bottomOuterH-frameH))
-		return appLayout{changes: top, preview: bottom, stacked: true}
+		l.changes = box(0, 1, contentW, max(minPaneContentRows, topOuterH-frameH))
+		l.preview = box(0, 1+l.changes.rect.h, contentW, max(minPaneContentRows, bottomOuterH-frameH))
+		return l
 	}
 
 	leftTotalW := m.width * 45 / 100
@@ -88,10 +102,10 @@ func (m model) layout() appLayout {
 		leftTotalW = m.width / 2
 	}
 	rightTotalW := m.width - leftTotalW
-	innerH := max(3, bodyH-frameH)
-	left := box(0, 1, max(8, leftTotalW-frameW), innerH)
-	right := box(left.rect.w, 1, max(8, rightTotalW-frameW), innerH)
-	return appLayout{changes: left, preview: right}
+	innerH := max(minPaneContentRows, bodyH-frameH)
+	l.changes = box(0, 1, max(8, leftTotalW-frameW), innerH)
+	l.preview = box(l.changes.rect.w, 1, max(8, rightTotalW-frameW), innerH)
+	return l
 }
 
 func (m model) View() string {
@@ -113,7 +127,11 @@ func (m model) View() string {
 			m.renderPreviewPane(l.preview))
 	}
 
-	return strings.Join([]string{header, body, m.renderFooter(m.width)}, "\n")
+	footer := l.commitFooter
+	if m.mode != modeCommit {
+		footer = m.renderFooter(m.width)
+	}
+	return strings.Join([]string{header, body, footer}, "\n")
 }
 
 var paneBase = lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Padding(0, 1)
@@ -300,11 +318,56 @@ func (m model) renderFilterBar(width int) string {
 	return strings.Join(fields[:], dimStyle.Render(filterBarGap))
 }
 
+func (m model) renderCommitFooter(width, maxRows int) string {
+	input := m.commitInput
+	prefix := fmt.Sprintf("Commit (%d path(s)): ", len(m.pendingPaths))
+	value := input.Value()
+	if value == "" {
+		return promptStyle.Render(truncate(prefix+input.View(), width))
+	}
+	prefix += input.Prompt
+	runes := []rune(value)
+	position := input.Position()
+	text := prefix + value
+	if position == len(runes) {
+		text += " " // The cursor needs a cell after the last character.
+	}
+
+	// Wrap complete graphemes by cell width, then style the cursor on its row.
+	offset := len(prefix) + len(string(runes[:position]))
+	var lines []string
+	var line strings.Builder
+	lineWidth, cursorRow := 0, 0
+	for text != "" {
+		char, cells := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
+		if lineWidth+cells > width {
+			lines = append(lines, line.String())
+			line.Reset()
+			lineWidth = 0
+		}
+		if offset >= 0 && offset < len(char) {
+			cursorRow = len(lines)
+			input.Cursor.SetChar(char)
+			line.WriteString(input.Cursor.View())
+		} else {
+			line.WriteString(char)
+		}
+		text = text[len(char):]
+		offset -= len(char)
+		lineWidth += cells
+	}
+	lines = append(lines, line.String())
+	start := max(0, cursorRow-maxRows+1)
+	visible := lines[start:min(len(lines), start+maxRows)]
+	for i, line := range visible {
+		visible[i] = promptStyle.Render(line)
+	}
+	return strings.Join(visible, "\n")
+}
+
 func (m model) renderFooter(width int) string {
 	width = max(8, width)
 	switch m.mode {
-	case modeCommit:
-		return promptStyle.Render(truncate(fmt.Sprintf("Commit (%d path(s)): %s", len(m.pendingPaths), m.commitInput.View()), width))
 	case modeConfirmRevert:
 		return promptStyle.Render(truncate(fmt.Sprintf("Revert %d path(s)? Press y or n.", len(m.pendingPaths)), width))
 	case modeSelectRange:

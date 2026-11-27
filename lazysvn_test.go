@@ -403,6 +403,70 @@ func TestCommitPromptShowsEmptyMessageError(t *testing.T) {
 	}
 }
 
+func TestCommitMessageWrapsWithTerminalWidth(t *testing.T) {
+	m, _ := press(t, loaded(abc...), "c")
+	const prompt = "Commit (1 path(s)): > "
+	// Put a two-cell grapheme starting with ASCII at the wrap boundary.
+	message := strings.Repeat("x", 59-len(prompt)) + "1️⃣ [FIX] 保留  连续空格 " + strings.Repeat("提交消息", 16) + " TAIL_VISIBLE"
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(message), Paste: true})
+	m = next.(model)
+	want := prompt + message + " " // the cursor's cell at the end
+	var rowCounts []int
+	for _, width := range []int{60, 130, 60} {
+		next, _ = m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		m = next.(model)
+		lines := commitFooterFromView(t, m)
+		if got := strings.Join(lines, ""); got != want {
+			t.Errorf("width %d: displayed commit prompt = %q, want %q", width, got, want)
+		}
+		rowCounts = append(rowCounts, len(lines))
+	}
+	if rowCounts[0] <= rowCounts[1] || rowCounts[0] != rowCounts[2] {
+		t.Errorf("expected reflow on resize, got footer row counts %v", rowCounts)
+	}
+	if m.commitInput.Value() != message {
+		t.Error("rendering or resizing changed the commit message")
+	}
+}
+
+func TestCommitMessageKeepsCursorVisibleInShortTerminal(t *testing.T) {
+	m, _ := press(t, loaded(abc...), "c")
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 32, Height: 14})
+	m = next.(model)
+	m, _ = press(t, m, "HEAD"+strings.Repeat("提交消息", 30)+"TAIL")
+	if got := strings.Join(commitFooterFromView(t, m), ""); !strings.HasSuffix(got, "TAIL ") {
+		t.Errorf("end of message and cursor cell missing from %q", got)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyHome})
+	m = next.(model)
+	if got := strings.Join(commitFooterFromView(t, m), ""); !strings.HasPrefix(got, "Commit (1 path(s)): > HEAD") {
+		t.Errorf("start of message missing from %q", got)
+	}
+	m, cmd := press(t, m, "esc")
+	if m.mode != modeNormal || cmd != nil || m.notice.text != "Commit canceled." {
+		t.Error("Escape did not cancel the commit prompt")
+	}
+}
+
+func commitFooterFromView(t *testing.T, m model) []string {
+	t.Helper()
+	view := ansi.Strip(m.View())
+	lines := strings.Split(view, "\n")
+	if len(lines) > m.height {
+		t.Errorf("view has %d rows, terminal has %d", len(lines), m.height)
+	}
+	footerStart := 0
+	for i, line := range lines {
+		if width := ansi.StringWidth(line); width > m.width {
+			t.Errorf("line %d is %d columns, terminal has %d", i, width, m.width)
+		}
+		if strings.HasPrefix(line, "└") {
+			footerStart = i + 1
+		}
+	}
+	return lines[footerStart:]
+}
+
 func TestCommitOnCleanCopyIsRefused(t *testing.T) {
 	m := loaded()
 	m, cmd := press(t, m, "c")
