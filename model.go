@@ -69,6 +69,7 @@ const (
 	previewHelp previewKind = iota
 	previewDiff
 	previewLog
+	previewDirectoryLog
 	previewAction
 	previewError
 )
@@ -85,6 +86,9 @@ type preview struct {
 	// scroll is how many body rows the preview is scrolled down. It lives with
 	// the content, so replacing the preview starts the new one at the top.
 	scroll int
+
+	nextLogRevision int64
+	logLoadFailed   bool
 }
 
 func (p preview) withText(s string) preview {
@@ -130,7 +134,7 @@ type model struct {
 	// showing a diff for a file the cursor has already left.
 	previewSeq     int
 	previewLoading previewKind // kind being loaded; meaningful only if loadingPreview
-	previewPath    string      // path being loaded; meaningful only if loadingPreview
+	previewPath    string      // Changes-list path being loaded, empty for directory log
 	loadingPreview bool
 	followDiff     bool // cursor moves re-diff the file under the cursor
 
@@ -250,6 +254,10 @@ func (m model) onPreview(msg previewMsg) model {
 	}
 	m.loadingPreview = false
 	m.previewPath = ""
+	if msg.kind == previewDirectoryLog {
+		m.onDirectoryLog(msg)
+		return m
+	}
 	p := preview{kind: msg.kind, path: msg.path}
 	switch msg.kind {
 	case previewDiff:
@@ -269,6 +277,31 @@ func (m model) onPreview(msg previewMsg) model {
 	}
 	m.preview = p
 	return m
+}
+
+func (m *model) onDirectoryLog(msg previewMsg) {
+	page := msg.logPage
+	if msg.result.err != nil {
+		if page.older {
+			m.preview.logLoadFailed = true
+			m.setNotice(noticeError, "Could not load older log entries. Scroll down to retry.")
+		} else {
+			m.preview = preview{kind: previewError, title: "Directory log failed"}.withText(msg.result.transcript())
+			m.setNotice(noticeError, "svn log failed.")
+		}
+		return
+	}
+	if page.older {
+		// A resize during the request may have changed the visible offset.
+		m.preview.scroll = min(m.preview.scroll, max(0, len(m.preview.lines)-m.previewBodyRows()))
+		m.preview.lines = append(m.preview.lines, page.lines...)
+	} else if len(page.lines) == 0 {
+		m.preview.lines = []string{"No log entries."}
+	} else {
+		m.preview.lines = page.lines
+	}
+	m.preview.nextLogRevision = page.nextRevision
+	m.preview.logLoadFailed = false
 }
 
 func (m model) onAction(msg actionMsg) (model, tea.Cmd) {
@@ -357,7 +390,7 @@ func (m model) updateChanges(msg tea.KeyMsg) (model, tea.Cmd) {
 	// Everything below runs svn, so it waits for a running operation.
 	if m.running != opNone {
 		switch key {
-		case "r", "enter", "d", "l", "u", "a", "v", "c":
+		case "r", "enter", "d", "l", "L", "u", "a", "v", "c":
 			m.setNotice(noticeError, fmt.Sprintf("svn %s is still running.", m.running))
 		}
 		return m, nil
@@ -381,6 +414,10 @@ func (m model) updateChanges(msg tea.KeyMsg) (model, tea.Cmd) {
 		}
 		m.followDiff = false
 		return m, m.requestPreview(previewLog, path, logCmd)
+	case "L":
+		m.followDiff = false
+		m.preview = preview{kind: previewDirectoryLog, title: "Directory log"}
+		return m, m.requestDirectoryLog(0)
 	case "u":
 		return m, m.startOp(opRequest{op: opUpdate})
 	case "a":
@@ -495,7 +532,7 @@ func (m model) onMouse(msg tea.MouseMsg) (model, tea.Cmd) {
 		return m, m.followCursor()
 	case l.preview.rect.contains(msg.X, msg.Y):
 		m.notice = notice{}
-		m.scrollPreview(delta)
+		return m, m.scrollPreview(delta)
 	}
 	return m, nil
 }
@@ -506,19 +543,24 @@ func (m model) previewBodyRows() int {
 	return max(0, m.layout().preview.textHeight()-1)
 }
 
-// scrollPreview moves the preview by delta rows, clamped to its content.
-func (m *model) scrollPreview(delta int) {
+// scrollPreview moves the preview by delta rows and requests older directory
+// history when scrolling down reaches the bottom.
+func (m *model) scrollPreview(delta int) tea.Cmd {
 	rows := m.previewBodyRows()
 	if rows <= 0 {
 		m.preview.scroll = 0
-		return
+		return nil
 	}
-	l := m.layout()
 	maxOffset := max(0, len(m.preview.lines)-rows)
 	if m.preview.kind == previewDiff && m.preview.diff != nil {
-		maxOffset = diffMaxOffset(m.preview.diff, l.preview.textWidth(), rows)
+		maxOffset = diffMaxOffset(m.preview.diff, m.layout().preview.textWidth(), rows)
 	}
 	m.preview.scroll = clamp(m.preview.scroll+delta, 0, maxOffset)
+	if delta > 0 && m.preview.scroll == maxOffset && m.preview.kind == previewDirectoryLog &&
+		m.preview.nextLogRevision > 0 && !m.loadingPreview && m.running == opNone {
+		return m.requestDirectoryLog(m.preview.nextLogRevision)
+	}
+	return nil
 }
 
 // ---- transitions ----------------------------------------------------------
@@ -551,6 +593,12 @@ func (m *model) requestPreview(kind previewKind, path string, cmd func(int, stri
 	m.previewLoading = kind
 	m.previewPath = path
 	return cmd(m.previewSeq, path)
+}
+
+func (m *model) requestDirectoryLog(revision int64) tea.Cmd {
+	return m.requestPreview(previewDirectoryLog, "", func(seq int, _ string) tea.Cmd {
+		return directoryLogCmd(seq, revision)
+	})
 }
 
 func (m *model) requestDiff() tea.Cmd {

@@ -106,7 +106,7 @@ func (m *model) syncVisiblePreview(previousPath string) tea.Cmd {
 	if m.preview.path != "" && m.visibleIndex(m.preview.path) < 0 {
 		m.preview = preview{kind: previewHelp, title: "Help"}.withText(helpText())
 	}
-	if m.loadingPreview && m.visibleIndex(m.previewPath) < 0 {
+	if m.loadingPreview && m.previewPath != "" && m.visibleIndex(m.previewPath) < 0 {
 		m.cancelPreviewRequest()
 	}
 	if m.currentPath() != previousPath {

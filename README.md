@@ -63,6 +63,7 @@ the binary, it prints that package manager's command instead of touching it.
 - Filters changes by file name, path, and SVN status
 - Shows `svn diff` for the selected file
 - Shows `svn log -l 20` for the selected file
+- Shows directory history from the local `BASE` revision, 20 entries at a time
 - Marks multiple files for actions
 - Runs `svn commit`, `svn add`, `svn revert`, and `svn update`
 
@@ -100,6 +101,9 @@ with `goreleaser release --snapshot --clean`.
 - `esc`: clear the active filter, or clear all marks when no filter is active
 - `d` or `Enter`: diff selected file (the diff follows the cursor)
 - `l`: show log for selected file
+- `Shift+L`: show log for the open directory, starting at its local `BASE`
+  revision. Scroll down to the bottom of the preview to load older entries.
+  Press `Shift+L` again to reload from `BASE`.
 - `c`: commit marked files (or current file)
 - `a`: add marked/selected unversioned files (`?`); already-versioned selections are skipped and reported
 - `v`: revert marked/current files (the confirmation lists every path)

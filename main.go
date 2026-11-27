@@ -129,6 +129,8 @@ LazySVN keys:
   esc            Clear filter, or clear marks if no filter is active
   d or Enter     Diff selected file (follows the cursor)
   l              Show recent log (20 entries) for selected file
+  Shift+L        Show directory log from the local BASE revision
+                 Scroll to the bottom of the preview to load older entries
   c              Commit marked files (or current file)
   a              svn add marked/current unversioned (?) files
   v              Revert marked/current files (lists them first)

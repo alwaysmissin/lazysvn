@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"os"
@@ -99,10 +100,11 @@ type statusMsg struct {
 
 // previewMsg answers a diff or log request.
 type previewMsg struct {
-	seq    int
-	kind   previewKind
-	path   string
-	result svnResult
+	seq     int
+	kind    previewKind
+	path    string
+	result  svnResult
+	logPage directoryLogPage
 }
 
 // opRequest is one working-copy-changing operation, as confirmed by the user.
@@ -157,6 +159,58 @@ func diffCmd(seq int, path string) tea.Cmd {
 func logCmd(seq int, path string) tea.Cmd {
 	return func() tea.Msg {
 		return previewMsg{seq: seq, kind: previewLog, path: path, result: svnRunner(withPaths([]string{"log", "-l", "20"}, []string{path})...)}
+	}
+}
+
+const directoryLogPageSize = 20
+
+type directoryLogPage struct {
+	older        bool
+	lines        []string
+	nextRevision int64
+}
+
+func directoryLogCmd(seq int, revision int64) tea.Cmd {
+	return func() tea.Msg {
+		start := "BASE"
+		if revision > 0 {
+			start = strconv.FormatInt(revision, 10)
+		}
+		// The extra entry tells us whether another page exists. An inclusive
+		// range ending at 0 also works when the working copy is still at r0.
+		res := svnRunner("log", "--xml", "-l", strconv.Itoa(directoryLogPageSize+1), "-r", start+":0", "--", ".@BASE")
+		msg := previewMsg{seq: seq, kind: previewDirectoryLog, result: res}
+		msg.logPage.older = revision > 0
+		if res.err != nil {
+			return msg
+		}
+
+		var log struct {
+			XMLName xml.Name `xml:"log"`
+			Entries []struct {
+				Revision int64  `xml:"revision,attr"`
+				Author   string `xml:"author"`
+				Date     string `xml:"date"`
+				Message  string `xml:"msg"`
+			} `xml:"logentry"`
+		}
+		if err := xml.Unmarshal([]byte(res.stdout), &log); err != nil {
+			msg.result.err = fmt.Errorf("parse svn log --xml: %w", err)
+			return msg
+		}
+		if len(log.Entries) > directoryLogPageSize {
+			log.Entries = log.Entries[:directoryLogPageSize]
+			msg.logPage.nextRevision = log.Entries[directoryLogPageSize-1].Revision - 1
+		}
+		for _, entry := range log.Entries {
+			msg.logPage.lines = append(msg.logPage.lines,
+				"------------------------------------------------------------------------",
+				fmt.Sprintf("r%d | %s | %s", entry.Revision, entry.Author, entry.Date),
+				"",
+			)
+			msg.logPage.lines = append(msg.logPage.lines, splitLines(entry.Message)...)
+		}
+		return msg
 	}
 }
 

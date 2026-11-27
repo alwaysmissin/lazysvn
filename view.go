@@ -222,8 +222,13 @@ func (m model) renderPreviewPane(p paneBox) string {
 		lines = m.revertOverlay(width)
 	default:
 		title := m.preview.title
-		if m.loadingPreview {
+		switch {
+		case m.loadingPreview:
 			title += dimStyle.Render("  (loading...)")
+		case m.preview.kind == previewDirectoryLog && m.preview.logLoadFailed:
+			title += errorStyle.Render("  (failed, scroll to retry)")
+		case m.preview.kind == previewDirectoryLog && m.preview.nextLogRevision == 0:
+			title += dimStyle.Render("  (start of history)")
 		}
 		lines = make([]string, 0, rows)
 		lines = append(lines, truncate(title, width))
@@ -403,7 +408,7 @@ func (m model) statusText() (string, lipgloss.Style) {
 		return "Refreshing status...", dimStyle
 	case m.loadingPreview && m.previewLoading == previewDiff:
 		return "Loading diff...", dimStyle
-	case m.loadingPreview && m.previewLoading == previewLog:
+	case m.loadingPreview && (m.previewLoading == previewLog || m.previewLoading == previewDirectoryLog):
 		return "Loading log...", dimStyle
 	case m.statusErr != nil:
 		return "svn status failed; the list may be stale.", errorStyle
