@@ -360,43 +360,54 @@ func (m model) renderFilterBar(width int) string {
 
 func (m model) renderCommitFooter(width, maxRows int) string {
 	input := m.commitInput
-	prefix := fmt.Sprintf("Commit (%d path(s)): ", len(m.pendingPaths))
-	value := input.Value()
-	if value == "" {
-		return promptStyle.Render(truncate(prefix+input.View(), width))
-	}
-	prefix += input.Prompt
-	runes := []rune(value)
-	position := input.Position()
-	text := prefix + value
-	if position == len(runes) {
-		text += " " // The cursor needs a cell after the last character.
+	prefix := fmt.Sprintf("Commit (%d path(s)): %s", len(m.pendingPaths), input.Prompt)
+	logical := strings.Split(input.Value(), "\n")
+	cursorLine := input.Line()
+	info := input.LineInfo()
+	column := info.StartColumn + info.ColumnOffset
+	if len(logical) == 1 && logical[0] == "" {
+		logical[0] = input.Placeholder
 	}
 
-	// Wrap complete graphemes by cell width, then style the cursor on its row.
-	offset := len(prefix) + len(string(runes[:position]))
 	var lines []string
-	var line strings.Builder
-	lineWidth, cursorRow := 0, 0
-	for text != "" {
-		char, cells := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
-		if lineWidth+cells > width {
-			lines = append(lines, line.String())
-			line.Reset()
-			lineWidth = 0
+	cursorRow := 0
+	for row, text := range logical {
+		offset := -1
+		if row == cursorLine {
+			runes := []rune(text)
+			offset = len(string(runes[:column]))
+			if offset == len(text) {
+				text += " "
+			}
 		}
-		if offset >= 0 && offset < len(char) {
-			cursorRow = len(lines)
-			input.Cursor.SetChar(char)
-			line.WriteString(input.Cursor.View())
-		} else {
-			line.WriteString(char)
+		if row == 0 {
+			text = prefix + text
+			if offset >= 0 {
+				offset += len(prefix)
+			}
 		}
-		text = text[len(char):]
-		offset -= len(char)
-		lineWidth += cells
+		var line strings.Builder
+		lineWidth := 0
+		for text != "" {
+			char, cells := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
+			if lineWidth+cells > width {
+				lines = append(lines, line.String())
+				line.Reset()
+				lineWidth = 0
+			}
+			if offset >= 0 && offset < len(char) {
+				cursorRow = len(lines)
+				input.Cursor.SetChar(char)
+				line.WriteString(input.Cursor.View())
+			} else {
+				line.WriteString(char)
+			}
+			text = text[len(char):]
+			offset -= len(char)
+			lineWidth += cells
+		}
+		lines = append(lines, line.String())
 	}
-	lines = append(lines, line.String())
 	start := max(0, cursorRow-maxRows+1)
 	visible := lines[start:min(len(lines), start+maxRows)]
 	for i, line := range visible {

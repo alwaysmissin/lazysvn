@@ -4,6 +4,10 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/atotto/clipboard"
+	"github.com/charmbracelet/bubbles/textarea"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -121,12 +125,13 @@ type model struct {
 	filterInputs [filterFieldCount]textinput.Model
 	filterField  int
 
-	mode         mode
-	rangeAnchor  int      // visible row where range selection began
-	pendingPaths []string // targets captured when entering commit/confirmRevert
-	pendingMiss  []string // commit: pendingPaths that are missing ('!')
-	pendingNote  string
-	commitInput  textinput.Model
+	mode          mode
+	rangeAnchor   int      // visible row where range selection began
+	pendingPaths  []string // targets captured when entering commit/confirmRevert
+	pendingMiss   []string // commit: pendingPaths that are missing ('!')
+	pendingNote   string
+	commitInput   textarea.Model
+	commitSession uint64
 
 	preview preview
 	// previewSeq identifies the newest preview request. Replies carrying an
@@ -154,11 +159,22 @@ type model struct {
 	splitDrag            splitDrag
 }
 
+const commitRuneLimit = 200
+
+type commitPasteMsg struct {
+	session uint64
+	text    string
+	err     error
+}
+
 func initialModel() model {
-	ti := textinput.New()
+	ti := textarea.New()
 	ti.Placeholder = "Commit message"
 	ti.Prompt = "> "
-	ti.CharLimit = 200
+	ti.ShowLineNumbers = false
+	// The footer wraps graphemes to the terminal width. Let the editor's
+	// vertical navigation operate on the original logical lines.
+	ti.SetWidth(2*commitRuneLimit + len(ti.Prompt) + 2)
 
 	return model{
 		marked:        map[string]struct{}{},
@@ -175,6 +191,15 @@ func (m model) Init() tea.Cmd {
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case commitPasteMsg:
+		if m.mode != modeCommit || msg.session != m.commitSession {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.setNotice(noticeError, "Clipboard: "+msg.err.Error())
+			return m, nil
+		}
+		return m.updateCommit(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(msg.text), Paste: true})
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.splitDrag = splitDrag{}
@@ -462,7 +487,8 @@ func (m model) updateChanges(msg tea.KeyMsg) (model, tea.Cmd) {
 		if skipped > 0 {
 			m.pendingNote = fmt.Sprintf("Skipped %d unversioned file(s); add them first to commit them.", skipped)
 		}
-		m.commitInput.SetValue("")
+		m.commitSession++
+		m.commitInput.Reset()
 		return m, m.commitInput.Focus()
 	}
 	return m, nil
@@ -470,19 +496,39 @@ func (m model) updateChanges(msg tea.KeyMsg) (model, tea.Cmd) {
 
 func (m model) updateCommit(msg tea.KeyMsg) (model, tea.Cmd) {
 	switch msg.String() {
+	case "ctrl+v":
+		session := m.commitSession
+		return m, func() tea.Msg {
+			text, err := clipboard.ReadAll()
+			return commitPasteMsg{session: session, text: text, err: err}
+		}
 	case "esc":
 		m.leaveMode()
 		m.setNotice(noticeInfo, "Commit canceled.")
 		return m, nil
 	case "enter":
-		message := strings.TrimSpace(m.commitInput.Value())
-		if message == "" {
+		message := m.commitInput.Value()
+		if strings.TrimSpace(message) == "" {
 			m.setNotice(noticeError, "Commit message cannot be empty.")
 			return m, nil
 		}
 		req := opRequest{op: opCommit, paths: m.pendingPaths, missing: m.pendingMiss, message: message, note: m.pendingNote}
 		m.leaveMode()
 		return m, m.startOp(req)
+	}
+	if len(msg.Runes) > 0 {
+		// Normalize CRLF before textarea maps individual CR and LF to newlines.
+		// Keep the existing single-space expansion for pasted tabs.
+		text := strings.ReplaceAll(string(msg.Runes), "\r\n", "\n")
+		msg.Runes = []rune(strings.ReplaceAll(text, "\t", " "))
+
+		// textarea subtracts the current display width from CharLimit before
+		// taking that many new runes. Supply the remaining rune budget.
+		remaining := max(0, commitRuneLimit-utf8.RuneCountInString(m.commitInput.Value()))
+		m.commitInput.CharLimit = m.commitInput.Length() + remaining
+		if m.commitInput.CharLimit == 0 { // full buffer of zero-width runes
+			msg.Runes = nil
+		}
 	}
 	m.notice = notice{}
 	var cmd tea.Cmd
