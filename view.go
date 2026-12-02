@@ -254,6 +254,8 @@ func (m model) renderPreviewPane(p paneBox) string {
 
 	var lines []string
 	switch m.mode {
+	case modeMergeSections:
+		lines = m.mergeLines(width, rows)
 	case modeResolveChoice, modeResolveConfirm:
 		lines = truncateLines(m.resolveLines(), width)
 	case modeCommit:

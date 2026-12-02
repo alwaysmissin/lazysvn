@@ -109,6 +109,12 @@ with `goreleaser release --snapshot --clean`.
 - `v`: revert marked/current files (the confirmation lists every path)
 - `u`: update the working copy and open the list of unresolved conflicts
 - `R`: reopen the conflict list, including paths hidden by the Changes filter.
+  Press Enter on a text conflict to compare one section at a time in the preview.
+  Type `1` (incoming), `2` (local), `12` or `21` (both in that order), or `p`
+  (postpone), then press Enter. Use `e1`, `e2`, or `eb` to open incoming,
+  local, or both versions of the section in your configured editor. Use `[` and `]` to
+  revisit sections, and the wheel or PgUp/PgDn to scroll. Confirm the summary to save. Postponed sections
+  keep their conflict markers. Press `a` to discard the draft.
   In the file menu, `r` marks a manual resolution and `s` opens SVN's native resolver.
 - `r`: refresh status
 - `h` or `?`: help

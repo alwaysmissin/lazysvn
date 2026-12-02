@@ -135,6 +135,8 @@ LazySVN keys:
   a              svn add marked/current unversioned (?) files
   v              Revert marked/current files (lists them first)
   R              Resolve conflicts one path at a time (also opens after update)
+                 Enter compares sections; 1 incoming, 2 local, 12/21 both, p postpone
+                 Enter accepts a choice; e1/e2/eb edit, [/] review, a abort
   u              svn update
   r              Refresh status
   h or ?         Show help

@@ -110,11 +110,12 @@ type previewMsg struct {
 // opRequest is one working-copy-changing operation, as confirmed by the user.
 type opRequest struct {
 	op      opKind
-	paths   []string // every target, as listed to the user; unmarked on success
-	missing []string // commit only: '!' paths to schedule for deletion first
-	accept  string   // resolve only
-	message string   // commit only
-	note    string   // appended to the success notice
+	paths   []string   // every target, as listed to the user; unmarked on success
+	missing []string   // commit only: '!' paths to schedule for deletion first
+	merge   *fileMerge // reviewed conflict sections, if any
+	accept  string     // resolve only
+	message string     // commit only
+	note    string     // appended to the success notice
 }
 
 // actionMsg reports the end of a working-copy-changing operation. steps holds
@@ -216,7 +217,7 @@ func directoryLogCmd(seq int, revision int64) tea.Cmd {
 }
 
 func actionCmd(req opRequest) tea.Cmd {
-	if req.op == opResolve && req.accept == "" {
+	if req.op == opResolve && req.accept == "" && req.merge == nil {
 		args := withPaths([]string{"resolve", "--depth", "empty"}, req.paths)
 		return tea.ExecProcess(exec.Command("svn", args...), func(err error) tea.Msg {
 			return actionMsg{op: opResolve, paths: req.paths, result: svnResult{args: args, err: err}}
@@ -230,6 +231,27 @@ func actionCmd(req opRequest) tea.Cmd {
 		case opUpdate:
 			msg.result = svnRunner("update", "--accept", "postpone")
 		case opResolve:
+			if req.merge != nil {
+				status := svnRunner(withPaths([]string{"status", "--xml", "--depth", "empty"}, req.paths)...)
+				if status.err != nil {
+					msg.result = status
+					return msg
+				}
+				entries, err := parseStatusXML([]byte(status.stdout))
+				if err != nil || len(entries) != 1 || entries[0].Conflicts != textConflict || entries[0].Path != req.merge.path {
+					status.err = fmt.Errorf("conflict status changed; reopen the conflict")
+					msg.result = status
+					return msg
+				}
+				postponed, err := req.merge.apply()
+				if err != nil || postponed {
+					msg.result = svnResult{args: []string{"resolve", req.merge.path}, err: err}
+					if postponed && err == nil {
+						msg.result.stdout = "Merge saved with postponed sections. The file remains conflicted."
+					}
+					return msg
+				}
+			}
 			msg.result = svnRunner(withPaths([]string{"resolve", "--depth", "empty", "--accept", req.accept}, req.paths)...)
 		case opAdd:
 			msg.result = svnRunner(withPaths([]string{"add", "--parents"}, req.paths)...)

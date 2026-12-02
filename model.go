@@ -34,6 +34,7 @@ const (
 	modeConflicts
 	modeResolveChoice
 	modeResolveConfirm
+	modeMergeSections
 )
 
 // opKind is a working-copy-changing svn operation. At most one runs at a time
@@ -156,6 +157,9 @@ type model struct {
 	reviewAfterUpdate bool
 	conflicts         []statusEntry
 	conflictCursor    int
+	merge             *fileMerge
+	mergeSeq          uint64
+	mergeInfo         string
 	running           opKind
 
 	notice notice
@@ -224,6 +228,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		return m, nil
+	case sectionEditMsg:
+		if m.mode == modeMergeSections && m.mergeSeq == msg.seq && m.merge.at == msg.at {
+			if msg.err != nil {
+				m.merge.message = msg.err.Error()
+			} else {
+				m.merge.choose(msg.choice, msg.text)
+			}
+		}
+		return m, nil
+	case fileMergeMsg:
+		if m.mode == modeResolveChoice && msg.seq == m.mergeSeq {
+			m.mergeInfo = ""
+			m.merge = msg.merge
+			if msg.err != nil {
+				m.mergeInfo = msg.err.Error()
+			} else if len(msg.merge.sections) > 0 {
+				m.mode = modeMergeSections
+			} else {
+				m.mergeInfo = "No conflict markers found. Review the working file before marking it resolved."
+			}
+		}
+		return m, nil
 	case previewMsg:
 		return m.onPreview(msg), nil
 	case actionMsg:
@@ -235,7 +261,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		switch m.mode {
-		case modeConflicts, modeResolveChoice, modeResolveConfirm:
+		case modeConflicts, modeResolveChoice, modeResolveConfirm, modeMergeSections:
 			return m.updateConflicts(msg.String())
 		case modeCommit:
 			return m.updateCommit(msg)
@@ -616,6 +642,10 @@ func (m model) onMouse(msg tea.MouseMsg) (model, tea.Cmd) {
 	case tea.MouseButtonWheelDown:
 		delta = wheelStep
 	default:
+		return m, nil
+	}
+	if m.mode == modeMergeSections && m.layout().preview.rect.contains(msg.X, msg.Y) {
+		m.scrollMerge(delta)
 		return m, nil
 	}
 	if m.width == 0 || m.height == 0 || (m.mode != modeNormal && m.mode != modeSelectRange && m.mode != modeConflicts) {
