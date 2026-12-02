@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -23,6 +24,11 @@ var (
 	warnStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Bold(true)
 )
 
+const (
+	minPaneTextWidth   = 8
+	minPaneContentRows = 3
+)
+
 // rect is a pane's on-screen box in terminal cells, with the origin at the
 // top-left of the rendered view. contains treats it as [x, x+w) × [y, y+h).
 type rect struct{ x, y, w, h int }
@@ -38,11 +44,12 @@ type paneBox struct {
 	rect   rect
 	innerW int
 	innerH int
+	border lipgloss.Style
 }
 
 // textWidth is the room left for pane text once padding is taken out.
 func (b paneBox) textWidth() int {
-	return max(8, b.innerW-paneStyle().GetHorizontalPadding())
+	return max(minPaneTextWidth, b.innerW-paneStyle().GetHorizontalPadding())
 }
 
 // textHeight is the number of text rows the pane body holds.
@@ -52,7 +59,29 @@ type appLayout struct {
 	changes      paneBox
 	preview      paneBox
 	stacked      bool
+	split        paneSplit
 	commitFooter string
+}
+
+type paneSplit struct {
+	hit       rect
+	span      int
+	minSize   int
+	firstSize int
+}
+
+func newPaneSplit(span, minSize, defaultSize int, ratio float64) paneSplit {
+	s := paneSplit{span: max(span, 2*minSize), minSize: minSize}
+	s.firstSize = defaultSize
+	if ratio > 0 {
+		s.firstSize = int(math.Round(ratio * float64(s.span)))
+	}
+	s.firstSize = s.clamp(s.firstSize)
+	return s
+}
+
+func (s paneSplit) clamp(size int) int {
+	return clamp(size, s.minSize, s.span-s.minSize)
 }
 
 // layout is the single source of truth for where the panes land: View renders
@@ -64,10 +93,11 @@ func (m model) layout() appLayout {
 	frameH := paneStyle().GetVerticalFrameSize()
 	borderW := paneStyle().GetHorizontalBorderSize()
 	borderH := paneStyle().GetVerticalBorderSize()
-	const minPaneContentRows = 3
+	minOuterW := minPaneTextWidth + frameW
+	minOuterH := minPaneContentRows + frameH
 	bodyH := m.height - 4
 	if m.mode == modeCommit {
-		minBodyRows := minPaneContentRows + frameH
+		minBodyRows := minOuterH
 		if l.stacked {
 			minBodyRows *= 2
 		}
@@ -76,35 +106,42 @@ func (m model) layout() appLayout {
 		l.commitFooter = m.renderCommitFooter(max(2, m.width), maxFooterRows)
 		bodyH -= strings.Count(l.commitFooter, "\n")
 	}
-	bodyH = max(6, bodyH)
 	box := func(x, y, innerW, innerH int) paneBox {
 		return paneBox{
 			rect:   rect{x: x, y: y, w: innerW + borderW, h: innerH + borderH},
 			innerW: innerW,
 			innerH: innerH,
+			border: paneStyle().Width(innerW).Height(innerH),
 		}
 	}
 
+	dividerColor := lipgloss.Color("12")
 	if l.stacked {
-		contentW := max(8, m.width-frameW)
-		topOuterH := bodyH * 45 / 100
-		if topOuterH < 4 {
-			topOuterH = bodyH / 2
+		contentW := max(minOuterW-borderW, m.width-frameW)
+		l.split = newPaneSplit(bodyH, minOuterH, bodyH*45/100, m.stackedSplitRatio)
+		topH := l.split.firstSize
+		l.changes = box(0, 1, contentW, topH-borderH)
+		l.preview = box(0, 1+topH, contentW, l.split.span-topH-borderH)
+		if bodyH > 2*minOuterH && l.changes.rect.w <= m.width {
+			l.split.hit = rect{x: 0, y: l.preview.rect.y - 1, w: l.changes.rect.w, h: 2}
+			l.changes.border = l.changes.border.BorderBottomForeground(dividerColor)
+			l.preview.border = l.preview.border.BorderTopForeground(dividerColor)
 		}
-		bottomOuterH := bodyH - topOuterH
-		l.changes = box(0, 1, contentW, max(minPaneContentRows, topOuterH-frameH))
-		l.preview = box(0, 1+l.changes.rect.h, contentW, max(minPaneContentRows, bottomOuterH-frameH))
 		return l
 	}
 
-	leftTotalW := m.width * 45 / 100
-	if leftTotalW < 40 {
-		leftTotalW = m.width / 2
+	// Keep the existing width budget, including its right margin.
+	marginPerPane := frameW - borderW
+	l.split = newPaneSplit(m.width-2*marginPerPane, minOuterW, m.width*45/100-marginPerPane, m.sideBySideSplitRatio)
+	leftW := l.split.firstSize
+	innerH := max(6, bodyH) - borderH
+	l.changes = box(0, 1, leftW-borderW, innerH)
+	l.preview = box(leftW, 1, l.split.span-leftW-borderW, innerH)
+	if bodyH >= l.changes.rect.h {
+		l.split.hit = rect{x: leftW - 1, y: l.changes.rect.y, w: 2, h: l.changes.rect.h}
+		l.changes.border = l.changes.border.BorderRightForeground(dividerColor)
+		l.preview.border = l.preview.border.BorderLeftForeground(dividerColor)
 	}
-	rightTotalW := m.width - leftTotalW
-	innerH := max(minPaneContentRows, bodyH-frameH)
-	l.changes = box(0, 1, max(8, leftTotalW-frameW), innerH)
-	l.preview = box(l.changes.rect.w, 1, max(8, rightTotalW-frameW), innerH)
 	return l
 }
 
@@ -139,7 +176,6 @@ var paneBase = lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Padding(0, 1)
 func paneStyle() lipgloss.Style { return paneBase }
 
 func (m model) renderChangesPane(p paneBox) string {
-	border := paneStyle().Width(p.innerW).Height(p.innerH)
 	rows := p.textHeight()
 	// lipgloss Width includes padding, so text gets less room than the block.
 	width := p.textWidth()
@@ -205,11 +241,10 @@ func (m model) renderChangesPane(p paneBox) string {
 		lines = append(lines, m.renderFilterBar(width))
 	}
 
-	return border.Render(strings.Join(lines, "\n"))
+	return p.border.Render(strings.Join(lines, "\n"))
 }
 
 func (m model) renderPreviewPane(p paneBox) string {
-	border := paneStyle().Width(p.innerW).Height(p.innerH)
 	rows := p.textHeight()
 	// lipgloss Width includes padding, so text gets less room than the block.
 	width := p.textWidth()
@@ -241,7 +276,7 @@ func (m model) renderPreviewPane(p paneBox) string {
 	if len(lines) > rows {
 		lines = lines[:rows]
 	}
-	return border.Render(strings.Join(lines, "\n"))
+	return p.border.Render(strings.Join(lines, "\n"))
 }
 
 // previewTextLines draws the body rows of a plain-text preview at the current

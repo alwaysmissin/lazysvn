@@ -138,6 +138,7 @@ LazySVN keys:
   r              Refresh status
   h or ?         Show help
   mouse wheel    Scroll the pane under the pointer
+  left drag      Resize panes using their shared border
   q / ctrl+c     Quit
 	`)
 }

@@ -246,7 +246,7 @@ func renderDiffAt(d *diffDoc, width, maxRows, offset int) []string {
 		return nil
 	}
 	if d == nil || len(d.lines) == 0 {
-		return []string{diffContextStyle.Render("(no changes)")}
+		return []string{diffContextStyle.Render(truncate("(no changes)", width))}
 	}
 	leftW := (width - len(diffSeparator)) / 2
 	rightW := width - len(diffSeparator) - leftW

@@ -148,6 +148,10 @@ type model struct {
 
 	width  int
 	height int
+
+	sideBySideSplitRatio float64
+	stackedSplitRatio    float64
+	splitDrag            splitDrag
 }
 
 func initialModel() model {
@@ -173,6 +177,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.splitDrag = splitDrag{}
 		if m.mode == modeFilter {
 			m.resizeFilterInputs()
 		}
@@ -503,13 +508,19 @@ func (m model) updateConfirmRevert(msg tea.KeyMsg) (model, tea.Cmd) {
 // wheelStep is how many rows one wheel notch scrolls.
 const wheelStep = 3
 
-// onMouse scrolls the pane under the pointer. Wheel events only arrive because
-// main.go enables cell-motion reporting: without it the terminal translates
-// the wheel into arrow keys, which moved the cursor no matter where the
-// pointer was.
+type splitDrag struct {
+	span   int // zero when the divider is not grabbed
+	offset int // first pane size minus pointer coordinate at press time
+}
+
+// main.go enables cell-motion reporting for dragging and wheel events.
 func (m model) onMouse(msg tea.MouseMsg) (model, tea.Cmd) {
+	if msg.Button == tea.MouseButtonLeft || (msg.Action == tea.MouseActionRelease && msg.Button == tea.MouseButtonNone) {
+		m.onDividerMouse(msg)
+		return m, nil
+	}
 	if msg.Action != tea.MouseActionPress {
-		return m, nil // motion and release carry no scroll
+		return m, nil
 	}
 	var delta int
 	switch msg.Button {
@@ -535,6 +546,44 @@ func (m model) onMouse(msg tea.MouseMsg) (model, tea.Cmd) {
 		return m, m.scrollPreview(delta)
 	}
 	return m, nil
+}
+
+func (m *model) onDividerMouse(msg tea.MouseMsg) {
+	if msg.Action == tea.MouseActionRelease {
+		m.splitDrag = splitDrag{}
+		return
+	}
+	if msg.Action == tea.MouseActionMotion && m.splitDrag.span == 0 {
+		return
+	}
+
+	l := m.layout()
+	position := msg.X
+	ratio := &m.sideBySideSplitRatio
+	if l.stacked {
+		position = msg.Y
+		ratio = &m.stackedSplitRatio
+	}
+
+	switch msg.Action {
+	case tea.MouseActionPress:
+		m.splitDrag = splitDrag{}
+		if l.split.hit.contains(msg.X, msg.Y) {
+			m.splitDrag = splitDrag{span: l.split.span, offset: l.split.firstSize - position}
+		}
+	case tea.MouseActionMotion:
+		if l.split.span != m.splitDrag.span || l.split.hit.w == 0 {
+			m.splitDrag = splitDrag{}
+			return
+		}
+		size := l.split.clamp(position + m.splitDrag.offset)
+		if size != l.split.firstSize {
+			*ratio = float64(size) / float64(l.split.span)
+			if m.mode == modeFilter {
+				m.resizeFilterInputs()
+			}
+		}
+	}
 }
 
 // previewBodyRows is the number of scrollable preview rows: the pane text
