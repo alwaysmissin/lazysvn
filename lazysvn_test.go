@@ -44,7 +44,7 @@ func TestParseStatusXML(t *testing.T) {
 		{Code: 'M', PropCode: ' ', Path: "ext/l.txt"},
 		{Code: 'M', PropCode: 'M', Path: "keep.txt", Changelist: "mycl"},
 		{Code: '?', PropCode: ' ', Path: "new.txt"},
-		{Code: 'C', PropCode: ' ', Path: "tc.txt"},
+		{Code: 'C', PropCode: ' ', Path: "tc.txt", Conflicts: treeConflict},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d entries %+v, want %d", len(got), got, len(want))

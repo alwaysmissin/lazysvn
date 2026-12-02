@@ -112,6 +112,7 @@ type opRequest struct {
 	op      opKind
 	paths   []string // every target, as listed to the user; unmarked on success
 	missing []string // commit only: '!' paths to schedule for deletion first
+	accept  string   // resolve only
 	message string   // commit only
 	note    string   // appended to the success notice
 }
@@ -215,13 +216,21 @@ func directoryLogCmd(seq int, revision int64) tea.Cmd {
 }
 
 func actionCmd(req opRequest) tea.Cmd {
+	if req.op == opResolve && req.accept == "" {
+		args := withPaths([]string{"resolve", "--depth", "empty"}, req.paths)
+		return tea.ExecProcess(exec.Command("svn", args...), func(err error) tea.Msg {
+			return actionMsg{op: opResolve, paths: req.paths, result: svnResult{args: args, err: err}}
+		})
+	}
 	req.paths = append([]string(nil), req.paths...)
 	req.missing = append([]string(nil), req.missing...)
 	return func() tea.Msg {
 		msg := actionMsg{op: req.op, paths: req.paths, note: req.note}
 		switch req.op {
 		case opUpdate:
-			msg.result = svnRunner("update")
+			msg.result = svnRunner("update", "--accept", "postpone")
+		case opResolve:
+			msg.result = svnRunner(withPaths([]string{"resolve", "--depth", "empty", "--accept", req.accept}, req.paths)...)
 		case opAdd:
 			msg.result = svnRunner(withPaths([]string{"add", "--parents"}, req.paths)...)
 		case opRevert:
@@ -267,6 +276,7 @@ func commit(req opRequest) (steps []svnResult, result svnResult) {
 // ---- status parsing -------------------------------------------------------
 
 type statusEntry struct {
+	Conflicts  conflictKinds
 	Code       rune // primary status letter, as in the first svn status column
 	PropCode   rune // property status letter, as in the second column (' ' if none)
 	Path       string
@@ -456,7 +466,15 @@ func makeStatusEntry(path, changelist string, item, props, treeConflicted []byte
 	case "conflicted":
 		prop = 'C'
 	}
+	var conflicts conflictKinds
+	if code == 'C' {
+		conflicts |= textConflict
+	}
+	if prop == 'C' {
+		conflicts |= propertyConflict
+	}
 	if string(treeConflicted) == "true" {
+		conflicts |= treeConflict
 		code = 'C'
 	}
 	if code == ' ' {
@@ -465,7 +483,7 @@ func makeStatusEntry(path, changelist string, item, props, treeConflicted []byte
 	if code == ' ' {
 		return statusEntry{}, false
 	}
-	return statusEntry{Code: code, PropCode: prop, Path: path, Changelist: changelist, MovedFrom: movedFrom, MovedTo: movedTo}, true
+	return statusEntry{Conflicts: conflicts, Code: code, PropCode: prop, Path: path, Changelist: changelist, MovedFrom: movedFrom, MovedTo: movedTo}, true
 }
 
 func itemCode(item []byte) rune {

@@ -180,6 +180,9 @@ func (m model) renderChangesPane(p paneBox) string {
 	// lipgloss Width includes padding, so text gets less room than the block.
 	width := p.textWidth()
 
+	if m.inConflictMode() {
+		return p.border.Render(strings.Join(truncateLines(m.conflictListLines(rows), width), "\n"))
+	}
 	title := "Changes"
 	total, visible := len(m.entries), m.visibleCount()
 	if m.filter.active() {
@@ -251,6 +254,8 @@ func (m model) renderPreviewPane(p paneBox) string {
 
 	var lines []string
 	switch m.mode {
+	case modeResolveChoice, modeResolveConfirm:
+		lines = truncateLines(m.resolveLines(), width)
 	case modeCommit:
 		lines = m.commitOverlay(width)
 	case modeConfirmRevert:
@@ -418,6 +423,9 @@ func (m model) renderCommitFooter(width, maxRows int) string {
 
 func (m model) renderFooter(width int) string {
 	width = max(8, width)
+	if m.inConflictMode() {
+		return promptStyle.Render(truncate(m.conflictFooter(), width))
+	}
 	switch m.mode {
 	case modeConfirmRevert:
 		return promptStyle.Render(truncate(fmt.Sprintf("Revert %d path(s)? Press y or n.", len(m.pendingPaths)), width))

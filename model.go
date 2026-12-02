@@ -31,6 +31,9 @@ const (
 	modeConfirmRevert
 	modeFilter
 	modeSelectRange
+	modeConflicts
+	modeResolveChoice
+	modeResolveConfirm
 )
 
 // opKind is a working-copy-changing svn operation. At most one runs at a time
@@ -44,12 +47,15 @@ const (
 	opAdd
 	opRevert
 	opCommit
+	opResolve
 )
 
 func (o opKind) String() string {
 	switch o {
 	case opUpdate:
 		return "update"
+	case opResolve:
+		return "resolve"
 	case opAdd:
 		return "add"
 	case opRevert:
@@ -147,7 +153,10 @@ type model struct {
 	statusLoading bool
 	statusErr     error // last refresh failed; entries are stale
 
-	running opKind
+	reviewAfterUpdate bool
+	conflicts         []statusEntry
+	conflictCursor    int
+	running           opKind
 
 	notice notice
 
@@ -226,6 +235,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		switch m.mode {
+		case modeConflicts, modeResolveChoice, modeResolveConfirm:
+			return m.updateConflicts(msg.String())
 		case modeCommit:
 			return m.updateCommit(msg)
 		case modeConfirmRevert:
@@ -255,11 +266,19 @@ func (m model) onStatus(msg statusMsg) model {
 		return m // superseded by a newer refresh or by an operation
 	}
 	m.statusLoading = false
+	autoReview := m.reviewAfterUpdate
+	m.reviewAfterUpdate = false
 	if msg.err != nil {
 		m.statusErr = msg.err
 		body := msg.result.transcript()
 		if msg.result.err == nil {
 			body = msg.err.Error()
+		}
+		if autoReview && m.mode == modeNormal {
+			m.mode = modeConflicts
+		}
+		if (autoReview || m.mode == modeConflicts) && m.preview.kind == previewAction {
+			body += "\n\n" + strings.Join(m.preview.lines, "\n")
 		}
 		m.showPreview(preview{kind: previewError, title: "SVN Error"}.withText(body))
 		m.setNotice(noticeError, "svn status failed; the list may be stale.")
@@ -275,6 +294,16 @@ func (m model) onStatus(msg statusMsg) model {
 	m.entries = msg.entries
 	m.pruneMarks()
 	m.rebuildVisibleRows(prev)
+	if autoReview || m.mode == modeConflicts {
+		m.loadConflicts()
+		if autoReview && len(m.conflicts) > 0 {
+			if m.mode == modeNormal {
+				m.mode = modeConflicts
+			} else if m.mode != modeConflicts {
+				m.setNotice(noticeInfo, "Unresolved conflicts. Press R in Changes to review.")
+			}
+		}
+	}
 	return m
 }
 
@@ -348,6 +377,11 @@ func (m model) onAction(msg actionMsg) (model, tea.Cmd) {
 	} else {
 		m.setNotice(noticeError, fmt.Sprintf("svn %s failed; see output.", msg.op))
 	}
+	if msg.op == opUpdate {
+		m.reviewAfterUpdate = true
+		m.conflicts = nil
+		m.conflictCursor = 0
+	}
 	return m, m.refresh()
 }
 
@@ -420,13 +454,20 @@ func (m model) updateChanges(msg tea.KeyMsg) (model, tea.Cmd) {
 	// Everything below runs svn, so it waits for a running operation.
 	if m.running != opNone {
 		switch key {
-		case "r", "enter", "d", "l", "L", "u", "a", "v", "c":
+		case "R", "r", "enter", "d", "l", "L", "u", "a", "v", "c":
 			m.setNotice(noticeError, fmt.Sprintf("svn %s is still running.", m.running))
 		}
 		return m, nil
 	}
 
 	switch key {
+	case "R":
+		m.followDiff = false
+		m.cancelPreviewRequest()
+		m.mode = modeConflicts
+		m.conflictCursor = 0
+		m.conflicts = nil
+		return m, m.refresh()
 	case "r":
 		return m, m.refresh()
 	case "enter", "d":
@@ -577,17 +618,26 @@ func (m model) onMouse(msg tea.MouseMsg) (model, tea.Cmd) {
 	default:
 		return m, nil
 	}
-	if m.width == 0 || m.height == 0 || (m.mode != modeNormal && m.mode != modeSelectRange) {
+	if m.width == 0 || m.height == 0 || (m.mode != modeNormal && m.mode != modeSelectRange && m.mode != modeConflicts) {
 		return m, nil
 	}
 	l := m.layout()
 	switch {
 	case l.changes.rect.contains(msg.X, msg.Y):
+		if m.mode == modeConflicts {
+			if m.running == opNone && !m.statusLoading && m.statusErr == nil {
+				m.conflictCursor = clamp(m.conflictCursor+delta, 0, len(m.conflicts)-1)
+			}
+			return m, nil
+		}
 		// The list scrolls by moving the cursor, exactly like the arrow keys.
 		m.notice = notice{}
 		m.moveCursor(delta)
 		return m, m.followCursor()
 	case l.preview.rect.contains(msg.X, msg.Y):
+		if m.mode == modeConflicts && m.preview.kind != previewAction && m.preview.kind != previewError {
+			return m, nil
+		}
 		m.notice = notice{}
 		return m, m.scrollPreview(delta)
 	}
@@ -730,6 +780,7 @@ func (m *model) refresh() tea.Cmd {
 func (m *model) startOp(req opRequest) tea.Cmd {
 	op, paths, note := req.op, req.paths, req.note
 	m.running = op
+	m.reviewAfterUpdate = false
 	// Any status reply still in flight predates the operation.
 	m.statusSeq++
 	m.statusLoading = false

@@ -107,7 +107,9 @@ with `goreleaser release --snapshot --clean`.
 - `c`: commit marked files (or current file)
 - `a`: add marked/selected unversioned files (`?`); already-versioned selections are skipped and reported
 - `v`: revert marked/current files (the confirmation lists every path)
-- `u`: update working copy
+- `u`: update the working copy and open the list of unresolved conflicts
+- `R`: reopen the conflict list, including paths hidden by the Changes filter.
+  In the file menu, `r` marks a manual resolution and `s` opens SVN's native resolver.
 - `r`: refresh status
 - `h` or `?`: help
 - `q` or `ctrl+c`: quit (`ctrl+c` works inside prompts too)

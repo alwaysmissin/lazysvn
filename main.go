@@ -134,6 +134,7 @@ LazySVN keys:
   c              Commit marked files (or current file)
   a              svn add marked/current unversioned (?) files
   v              Revert marked/current files (lists them first)
+  R              Resolve conflicts one path at a time (also opens after update)
   u              svn update
   r              Refresh status
   h or ?         Show help
